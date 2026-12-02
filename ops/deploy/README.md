@@ -16,6 +16,9 @@ no environment variables: the YAML config is the only configuration.
 > --python-platform x86_64-manylinux_2_28 --generate-hashes --only-binary :all: -o requirements-service.lock`)
 > and `ops/deploy/smoke.json` (expected fingerprint and a smoke request; update it in the same commit as
 > any chemistry change). Sections 1-6 remain as a single-host fallback.
+>
+> This applies to the REST service only. The MCP endpoint (`denoise_mcp/`, section 7) is not part of
+> that step: it is a manual git checkout on whiteale that is updated by hand.
 
 ## 1. nginx vhost
 
@@ -140,9 +143,19 @@ Use `sudo systemctl disable denoise-service` as well to keep it down across rebo
 
 `denoise_mcp/` is a second surface on the same host: the same filter, spoken as Model Context
 Protocol so agents and IDE clients can call it. It listens on `127.0.0.1:8301` and is published as
-`https://denoise.mcp.metabolomics.us/mcp`. It is not part of the automatic `deploy` step yet — the
-nginx vhost, the DNS record and the certificate for this name are operator-owned, as they were for
-the REST service before roles took over.
+`https://denoise.mcp.metabolomics.us/mcp`. The nginx vhost, the DNS record and the certificate for
+this name are operator-owned, as they were for the REST service before roles took over.
+
+> **denoise-mcp is deployed by hand, not by CI (as of 2026-12-02).** On whiteale it is a manual git
+> checkout at `/opt/denoise-mcp/app`. Merging to `main` auto-deploys only the REST service, to
+> `kvm-node-7` and `kvm-node-8`; it does NOT update denoise-mcp, which can therefore run an older
+> commit than the REST service until someone moves it. To update denoise-mcp, an operator on whiteale:
+>
+> 1. moves the checkout to the new commit (`git fetch` and check out the commit in
+>    `/opt/denoise-mcp/app`);
+> 2. reinstalls `requirements-mcp.lock` into `/opt/denoise-mcp/venv` if it changed;
+> 3. restarts the unit (`sudo systemctl restart denoise-mcp`);
+> 4. checks the startup log fingerprint and the smoke requests below against `ops/deploy/smoke.json`.
 
 Two files in this repository describe it: `ops/deploy/nginx-denoise-mcp.conf` (vhost) and
 `ops/deploy/denoise-mcp.service` (unit). The vhost differs from the REST one on purpose: an MCP call
