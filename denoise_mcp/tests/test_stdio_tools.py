@@ -41,7 +41,7 @@ async def session():
 def as_json(result):
     assert not result.is_error, result.content
     assert result.structured_content is not None, "no structured content came back: %r" % (result,)
-    return result.structured_content
+    return result.structured_content["data"]
 
 
 def error_text(result):
@@ -60,9 +60,9 @@ async def test_tools_are_listed_with_their_own_output_shape():
         assert tool.input_schema["type"] == "object", name
         assert tool.description.strip(), name
         props = set(tool.output_schema.get("properties", {}))
-        assert props, "%s publishes no output schema" % name
-        assert "result" not in props, "%s wraps its answer in a 'result' envelope" % name
-    assert {"removed", "summary"} <= set(tools["clean_spectrum"].output_schema["properties"])
+        assert props == {"data", "provenance", "page", "partial", "truncated"}, (name, props)
+    assert {"removed", "summary"} <= set(
+        tools["clean_spectrum"].output_schema["$defs"]["CleanResult"]["properties"])
 
 
 async def test_the_reason_codebook_is_a_readable_resource():
@@ -155,7 +155,7 @@ async def test_explain_ion_answers_without_a_spectrum():
 async def test_a_mode_the_filter_does_not_have_reaches_the_client_as_its_own_message():
     async with session() as s:
         text = error_text(await s.call_tool("clean_spectrum", dict(TOOL_ARGS, mode="negative")))
-    assert "pos" in text and "neg" in text
+    assert "mode" in text           # the field to fix; the contract sends names, not the SDK's text
 
 
 async def test_too_many_peaks_reaches_the_client_with_the_number():
@@ -171,13 +171,13 @@ async def test_a_wrong_type_is_refused_by_the_schema_before_reaching_the_code():
     async with session() as s:
         text = error_text(await s.call_tool("clean_spectrum",
                                             dict(TOOL_ARGS, peaks=[[181.0707, "high"]])))
-    assert "validation error" in text
+    assert "INVALID_INPUT" in text and "peaks" in text and "validation error" not in text
 
 
 async def test_a_nonexistent_tool_is_refused():
     async with session() as s:
         text = error_text(await s.call_tool("clean_spectrun", TOOL_ARGS))
-    assert "Unknown tool" in text
+    assert "NOT_FOUND" in text and '"retryable":false' in text
 
 
 # ---------------------------------------------------------------- streaming

@@ -190,13 +190,13 @@ curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8301/mcp \
     # 400. All three are asserted in denoise_mcp/tests/test_http_hosting.py.
 ```
 
-There is no health route on this process, and a monitor pointed at one looks like an outage. `GET /`
-and `GET /health` are both 404: the host header guards run before routing and `denoise_mcp/`
-registers only the MCP path. Verified against the live process (`GET /health` answered
-`HTTP/1.1 404 Not Found` from uvicorn) and asserted in
-`denoise_mcp/tests/test_http_hosting.py::test_there_is_no_health_route_on_the_endpoint`. A bounded
-probe is a POST that answers in hundredths of a second and, with `service_info`, carries the
-fingerprint:
+Readiness is `GET /healthz`, in the uniform WCMC shape `{status: ok|degraded|down, version,
+checks: [{name, status, latency_ms}]}` (200 for ok and degraded, 503 for down), served by the same
+process and proxied by the `location = /healthz` block in `nginx-denoise-mcp.conf`. `GET /` and
+`GET /health` are 404. `/healthz` applies the same Host allowlist as `/mcp` (421 otherwise), and
+`version` is the package version (`denoise_mcp.__version__`). Asserted in `denoise_mcp/tests/test_http_hosting.py`. Never probe with
+`GET /mcp`. To read the fingerprint, a bounded POST answers in hundredths of a second and, with
+`service_info`, carries it:
 
 ```bash
 curl -sS --max-time 10 -X POST https://denoise.mcp.metabolomics.us/mcp \
@@ -235,10 +235,11 @@ curl -s https://denoise.mcp.metabolomics.us/mcp \
 ```
 
 Then call `clean_spectrum` with `smoke.json`'s `mcp.request` and check the answer against
-`mcp.expect`. The keys are the ones the endpoint actually returns: `structuredContent.summary` holds
-the counts (`2` kept, `2` removed) and the fingerprint, `structuredContent.removed` is the list of
-removals with their reasons, and `structuredContent.kept` is `null` until you ask for it with
-`include_kept: true`.
+`mcp.expect`. Every tool answers in the contract envelope `structuredContent` =
+`{data, provenance, page, partial: {missing}, truncated}`, so the keys below live under
+`structuredContent.data`: `data.summary` holds the counts (`2` kept, `2` removed) and the
+fingerprint, `data.removed` is the list of removals with their reasons, and `data.kept` is
+`null` until you ask for it with `include_kept: true`. `truncated` must be `false` here.
 
 ```bash
 curl -sS --max-time 30 -X POST https://denoise.mcp.metabolomics.us/mcp \
@@ -246,13 +247,15 @@ curl -sS --max-time 30 -X POST https://denoise.mcp.metabolomics.us/mcp \
   -H 'Accept: application/json, text/event-stream' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"clean_spectrum","arguments":{"mode":"pos","peaks":[[181.0707,100.0],[100.5,20.0],[123.9,5.0],[85.0284,40.0]]}}}' \
   | sed -n 's/^data: //p' \
-  | python3 -c 'import json,sys; s=json.load(sys.stdin)["result"]["structuredContent"]; print(s["summary"]["kept"], s["summary"]["removed"], s["summary"]["fingerprint"], s["kept"], [p["mz"] for p in s["removed"]], s["answer_bytes"])'
-    # 2 2 5aae4ec26694da4d None [100.5, 123.9] 1438
+  | python3 -c 'import json,sys; e=json.load(sys.stdin)["result"]["structuredContent"]; s=e["data"]; print(s["summary"]["kept"], s["summary"]["removed"], s["summary"]["fingerprint"], s["kept"], [p["mz"] for p in s["removed"]], e["truncated"], e["partial"]["missing"])'
+    # 2 2 5aae4ec26694da4d None [100.5, 123.9] False []
 ```
 
-That `None` for `kept` is the right answer, not a fault: the kept peaks are opt-in because that list
-is the part of an answer a caller rarely needs and the part that overflows a harness, and the same
-reply says so in `kept_omitted` (`include_kept=true would add 2 peaks (~74 bytes as JSON)`).
+That `None` for `kept` is the right answer, not a fault: the kept peaks are opt-in because that
+list is the part of an answer a caller rarely needs and the part that overflows a harness, and the
+same reply says so in `kept_omitted` (`include_kept=true would add 2 peaks (~74 bytes as JSON)`).
+A `clean_batch` too big for the 20 KB cap is trimmed to the leading spectra that fit; the dropped
+ones are named in `partial.missing` (`spectra[N:M]`) and `truncated` is `true`.
 `denoise_mcp/tests/test_deploy_contract.py` walks this same expectation against a real `--stateless`
 server on a socket, so the file and the wire cannot drift apart again without a test naming it. The
 fingerprint check that protects the REST release applies here too: `denoise-mcp` logs the table

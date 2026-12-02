@@ -22,3 +22,12 @@ from .limits import LimitError, Limits
 
 __all__ = ["clean", "clean_spectrum", "explain", "limits", "Peak", "Removed", "Result",
            "LimitError", "Limits"]
+
+from importlib import metadata as _metadata
+
+# One version source: the installed distribution when there is one, else the release this checkout
+# is. Bump the fallback with the release; /healthz and the MCP serverInfo both read it from here.
+try:
+    __version__ = _metadata.version("impossible-mass-denoise")
+except _metadata.PackageNotFoundError:
+    __version__ = "1.1.0"

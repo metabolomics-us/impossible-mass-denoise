@@ -26,8 +26,12 @@ from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
 
-from . import clean, explain
+from . import __version__, clean, explain
+from .contract import (RESPONSE_CAP_BYTES, ContractServer, Envelope, ErrorCode, Missing, Partial,
+                       run_checks, tool_error)
 from .limits import LimitError, Limits
 
 PROTOCOL = "2025-11-25"
@@ -211,6 +215,12 @@ def _limits_dict(lim: Limits) -> Dict[str, int]:
             "max_answer_bytes": lim.max_answer_bytes}
 
 
+def _require_loaded(status: str) -> None:
+    """`denoise.table_status()` starts with `loaded` when the precomputed table is in use."""
+    if not status.startswith("loaded"):
+        raise RuntimeError(status)
+
+
 async def _in_thread(work, *args):
     """Cleaning is CPU work; keep the loop free to deliver progress while it runs."""
     return await anyio.to_thread.run_sync(work, *args)
@@ -231,23 +241,32 @@ def security_for(allowed_hosts: Optional[List[str]] = None):
                                      allowed_hosts=list(allowed_hosts))
 
 
+def _host_allowed(host: Optional[str], allowed_hosts: Optional[List[str]]) -> bool:
+    """The SDK's Host rule (exact, or `name:*` for any port) for the routes it does not guard."""
+    if not allowed_hosts:
+        return True
+    return bool(host) and any(host == a or (a.endswith(":*") and host.startswith(a[:-1]))
+                              for a in allowed_hosts)
+
+
 def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-denoise",
-                 version: str = "1.0.0") -> MCPServer:
-    """The configured server. Host it with `serve(...)`, or run it over stdio."""
+                 version: str = __version__,
+                 allowed_hosts: Optional[List[str]] = None) -> MCPServer:
+    """The configured server. Host it with `serve(...)`, or run it over stdio.
+
+    `allowed_hosts` must be the same list `serve` gets: the SDK applies it to `/mcp` only, so
+    `/healthz` checks it itself.
+    """
     lim = limits or Limits()
-    server = MCPServer(name=name, version=version, instructions=INSTRUCTIONS)
+    server = ContractServer(name=name, version=version, instructions=INSTRUCTIONS)
 
     @server.tool(
         name="clean_spectrum",
         title="Clean one spectrum and explain every removal",
         description=(
-            "Remove peaks that no possible ion can produce, and say why each one went. Returns a "
-            "summary plus the removed peaks with reason codes and plain-language narration; the "
-            "clean peak list is opt-in with include_kept so the answer stays readable for large "
-            "spectra. Set stream=true to receive KEPT/REMOVED lines while the work proceeds. "
-            "halogens=true admits F/Cl/Br/I (bromide and chloride ions) but rejects fewer noise "
-            "peaks overall; deuterium/carbon13/nitrogen15 declare the label count of a "
-            "heavy-isotope internal standard; precursor_mz keeps the precursor whatever its verdict."),
+            "Remove peaks no possible ion can produce, with a reason code and a sentence per removal. "
+            "Returns a summary plus the removed peaks; the clean list is opt-in (include_kept). "
+            "halogens=true admits F/Cl/Br/I; deuterium/carbon13/nitrogen15 declare isotope labels."),
         annotations=READ_ONLY,
         structured_output=True,
     )
@@ -276,7 +295,7 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
             int, Field(ge=0, le=5000, description="Throttle progress lines to at most one per "
                                                   "interval; 0 sends every line.")] = 0,
         ctx: Context = None,
-    ) -> CleanResult:
+    ) -> Envelope[CleanResult]:
         def work(on_explained):
             return clean.clean_spectrum(peaks, mode, halogens=halogens, deuterium=deuterium,
                                         carbon13=carbon13, nitrogen15=nitrogen15,
@@ -288,21 +307,21 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
             res = await (_streamed(work, ctx, min_interval_ms=min_progress_interval_ms)
                          if (stream and ctx is not None) else _in_thread(work, None))
         except LimitError as exc:
-            raise ToolError(str(exc)) from None
-        return CleanResult(**clean.payload(res, include_kept=include_kept,
-                                           max_removed=lim.max_result_peaks,
-                                           max_bytes=lim.max_answer_bytes,
-                                           measure=_clean_answer_bytes))
+            raise tool_error(ErrorCode.INVALID_INPUT, str(exc)) from None
+        result = CleanResult(**clean.payload(res, include_kept=include_kept,
+                                             max_removed=lim.max_result_peaks,
+                                             max_bytes=lim.max_answer_bytes,
+                                             measure=_clean_answer_bytes))
+        return Envelope[CleanResult](data=result, truncated=bool(
+            result.removed_truncated or result.kept_truncated or result.answer_oversized))
 
     @server.tool(
         name="clean_batch",
         title="Clean many spectra, reporting progress as each one finishes",
         description=(
-            "Clean a list of spectra in one request. Progress is reported as each spectrum "
-            "finishes (SPECTRUM index=.. total=.. kept=.. removed=..) and, unless explanations "
-            "is false, as each peak is explained, so a long batch is never a silent wait. The "
-            "result carries one summary per spectrum; which peaks went is in the progress lines, "
-            "so explanations=false leaves only the counts."),
+            "Clean up to max_batch spectra (default 50) in one call. Returns one summary per spectrum; "
+            "removals arrive as progress lines (stream=true), so explanations=false leaves only "
+            "counts. The whole batch is refused if any spectrum breaks a limit."),
         annotations=READ_ONLY,
         structured_output=True,
     )
@@ -318,7 +337,7 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
         stream: Annotated[bool, Field(description="Emit progress notifications while working.")] = True,
         min_progress_interval_ms: Annotated[int, Field(ge=0, le=5000)] = 0,
         ctx: Context = None,
-    ) -> BatchResult:
+    ) -> Envelope[BatchResult]:
         total = len(spectra)
         done = {"spectra": 0, "kept": 0, "removed": 0}
 
@@ -327,7 +346,7 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
         try:
             lim.batch(spectra)
         except LimitError as exc:
-            raise ToolError(str(exc)) from None
+            raise tool_error(ErrorCode.INVALID_INPUT, str(exc)) from None
 
         def work(on_explained):
             out = []
@@ -357,13 +376,15 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
         # Either way, say how far the batch got: work already done is worth reporting even when
         # the request as a whole is refused, and "it failed" alone makes the caller redo it all.
         except LimitError as exc:
-            raise ToolError("clean_batch stopped on spectrum %d of %d (%d already cleaned): %s"
-                            % (done["spectra"] + 1, total, done["spectra"], exc)) from None
+            raise tool_error(ErrorCode.INVALID_INPUT,
+                             "clean_batch stopped on spectrum %d of %d (%d already cleaned): %s"
+                             % (done["spectra"] + 1, total, done["spectra"], exc)) from None
         except ToolError:
             raise
         except Exception as exc:            # a fault, not a rejection: name where it happened
-            raise ToolError("clean_batch failed on spectrum %d of %d (%d already cleaned): %s"
-                            % (done["spectra"] + 1, total, done["spectra"], exc)) from None
+            raise tool_error(ErrorCode.INTERNAL,
+                             "clean_batch failed on spectrum %d of %d (%d already cleaned): %s"
+                             % (done["spectra"] + 1, total, done["spectra"], exc)) from None
 
         per_spectrum = []
         for res in res_list:
@@ -372,7 +393,7 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
                 peaks = [{"mz": p.mz, "intensity": p.intensity, "formula": p.formula,
                           "model": p.model} for p in res.kept]
                 # A batch asks for the peaks of every spectrum at once, so the per-spectrum list is
-                # capped as well; without this, 200 spectra is tens of megabytes.
+                # capped as well; without this, a large batch is tens of megabytes.
                 if len(peaks) > lim.max_result_peaks:
                     data["kept_truncated"] = (
                         "%d of %d kept peaks returned (the first %d, in acquisition order; "
@@ -391,34 +412,56 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
                                      if intensity_in > 0 else 0.0,
                                      fingerprint=res_list[0].fingerprint,
                                      table_max_mz=res_list[0].table_max_mz)
-        # A batch is the one answer whose size the caller cannot shape per spectrum: 200 summaries
-        # alone is around 80 KB, which an agent harness cuts without saying so. Nothing here can be
-        # dropped without losing the point of the call, so measure it and say what would fit whole.
-        # Measured as the model that goes out, so the null fields are counted too.
-        measured = len(json.dumps(
-            BatchResult(summary=batch_summary, per_spectrum=per_spectrum,
-                        answer_bytes=0, answer_oversized=None).model_dump(mode="json"),
-            separators=(",", ":")))
-        note = None
-        if measured > lim.max_answer_bytes:
-            each = measured / max(1, len(per_spectrum))
-            note = ("this answer is %d bytes, past max_answer_bytes=%d, which is how much an agent "
-                    "harness reads before cutting the rest without saying so; spectra like these "
-                    "cost about %.0f bytes each, so about %d fit whole in one answer - call with "
-                    "fewer at a time to read all of it"
-                    % (measured, lim.max_answer_bytes, each,
-                       max(1, int(lim.max_answer_bytes // each))))
-        return BatchResult(summary=batch_summary, per_spectrum=per_spectrum,
-                           answer_bytes=measured, answer_oversized=note)
+        # A batch is the one answer whose size the caller cannot shape per spectrum: 50 summaries
+        # with their peak lists run to hundreds of KB, which an agent harness cuts without saying
+        # so. So fit it for real: keep the leading spectra that fit under the contract's cap, and
+        # report the rest as partial.missing so `truncated` is true only when something was dropped.
+        def build(n: int, strip_kept: bool = False) -> Tuple[BatchResult, int]:
+            shown = per_spectrum[:n]
+            if strip_kept:
+                shown = [r.model_copy(update={"kept_peaks": None, "kept_truncated": (
+                    "kept peaks left out to fit max_answer_bytes; ask for fewer spectra")})
+                    for r in shown]
+            note = None if n == len(per_spectrum) else (
+                "answer fitted to max_answer_bytes=%d: %d of %d spectra returned; the rest are "
+                "listed in partial.missing and the summary counts still cover the whole batch"
+                % (lim.max_answer_bytes, n, len(per_spectrum)))
+            measured = len(json.dumps(
+                BatchResult(summary=batch_summary, per_spectrum=shown, answer_bytes=0,
+                            answer_oversized=note).model_dump(mode="json"), separators=(",", ":")))
+            return BatchResult(summary=batch_summary, per_spectrum=shown, answer_bytes=measured,
+                               answer_oversized=note), measured
+
+        def envelope(n: int, strip_kept: bool = False) -> Tuple[Envelope[BatchResult], int, int]:
+            result, measured = build(n, strip_kept)
+            missing = [] if n == len(per_spectrum) else [Missing(
+                ref="spectra[%d:%d]" % (n, len(per_spectrum)),
+                reason="omitted to fit max_answer_bytes=%d" % lim.max_answer_bytes)]
+            env = Envelope[BatchResult](
+                data=result, partial=Partial(missing=missing),
+                truncated=bool(missing or any(r.kept_truncated for r in result.per_spectrum)))
+            wire = len(json.dumps(env.model_dump(mode="json"), separators=(",", ":")))
+            return env, measured, wire
+
+        def fits(measured: int, wire: int) -> bool:
+            return measured <= lim.max_answer_bytes and wire <= RESPONSE_CAP_BYTES
+
+        count = len(per_spectrum)
+        env, measured, wire = envelope(count)
+        while not fits(measured, wire) and count > 1:
+            count -= 1
+            env, measured, wire = envelope(count)
+        if not fits(measured, wire):                   # one spectrum alone is too big: drop its peaks
+            env, measured, wire = envelope(1, strip_kept=True)
+        return env
 
     @server.tool(
         name="explain_ion",
         title="Explain one ion",
-        description=("Answer for a single m/z: is it possible under the model, and if not why not - "
-                     "the halogen alphabet, a doubly charged ion, a heavy-isotope label, a gap in "
-                     "legal mass space, or simply beyond the tables. Cheaper than clean_spectrum "
-                     "when you have one ion. model_flags=true also names the validity model that accepts "
-            "it, which is where the two published models disagree."),
+        description=(
+            "Say whether one m/z is possible and, if not, why: halogen alphabet, double charge, isotope "
+            "label, gap in legal mass, or beyond the tables. Cheaper than clean_spectrum for one "
+            "ion. model_flags=true names the validity model that accepts it."),
         annotations=READ_ONLY,
         structured_output=True,
     )
@@ -431,14 +474,14 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
         model_flags: Annotated[bool, Field(description="Also say which validity model accepts this "
                                                        "ion (about 200x the cost of a verdict).")]
         = False,
-    ) -> IonExplanation:
+    ) -> Envelope[IonExplanation]:
         try:
             lim.mode(mode)
             value = float(mz)
             if value <= 0.0:
                 raise LimitError("mz must be a finite number > 0")
         except LimitError as exc:
-            raise ToolError(str(exc)) from None
+            raise tool_error(ErrorCode.INVALID_INPUT, str(exc)) from None
 
         def work():
             codes = explain.removal_reasons(value, mode, halogens=halogens,
@@ -448,11 +491,11 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
             return codes, near, mda, model
 
         codes, near, mda, model = await _in_thread(work)
-        return IonExplanation(
+        return Envelope[IonExplanation](data=IonExplanation(
             mz=value, mode=mode, possible=(not codes), reasons=list(codes),
             narrative=explain.narrate(value, mode, codes, halogens),
             nearest_legal_mz=near, nearest_legal_mDa=mda, model=model,
-            table_max_mz=explain.TABLE_MAX_MZ, fingerprint=denoise.fingerprint())
+            table_max_mz=explain.TABLE_MAX_MZ, fingerprint=denoise.fingerprint()))
 
     @server.tool(
         name="service_info",
@@ -462,16 +505,30 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
         annotations=READ_ONLY,
         structured_output=True,
     )
-    async def service_info() -> ServiceInfo:
+    async def service_info() -> Envelope[ServiceInfo]:
         status = await _in_thread(lambda: (denoise.table_status(), denoise.halogen_table_status(),
                                            denoise.cache_size()))
-        return ServiceInfo(fingerprint=denoise.fingerprint(),
-                           table_max_mz=explain.TABLE_MAX_MZ,
-                           tables={"chnops": status[0], "halogen": status[1]},
-                           cache_entries=status[2],
-                           limits=_limits_dict(lim),
-                           tools=["clean_spectrum", "clean_batch", "explain_ion", "service_info"],
-                           protocol=PROTOCOL)
+        return Envelope[ServiceInfo](data=ServiceInfo(
+            fingerprint=denoise.fingerprint(),
+            table_max_mz=explain.TABLE_MAX_MZ,
+            tables={"chnops": status[0], "halogen": status[1]},
+            cache_entries=status[2],
+            limits=_limits_dict(lim),
+            tools=["clean_spectrum", "clean_batch", "explain_ion", "service_info"],
+            protocol=PROTOCOL))
+
+    @server.custom_route("/healthz", methods=["GET"])
+    async def healthz(request: Request) -> Response:
+        """Readiness in the uniform WCMC shape; 503 only when the chemistry cannot answer."""
+        if not _host_allowed(request.headers.get("host"), allowed_hosts):
+            return Response("Invalid Host header", status_code=421)       # as /mcp does
+        health = await _in_thread(lambda: run_checks(version, [
+            ("chnops_table", lambda: _require_loaded(denoise.table_status())),
+            ("halogen_table", lambda: _require_loaded(denoise.halogen_table_status())),
+            ("verdict", lambda: denoise.is_possible(100.0, "pos")),
+        ], critical=("chnops_table", "verdict")))
+        return JSONResponse(health.model_dump(mode="json"),
+                            status_code=503 if health.status == "down" else 200)
 
     @server.resource(uri="denoise://reason-codes",
                      name="Reason codebook",

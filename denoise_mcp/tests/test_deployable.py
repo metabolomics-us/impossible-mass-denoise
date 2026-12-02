@@ -64,7 +64,9 @@ def _defaults_of(text, class_name):
 def test_shared_limits_are_the_same_numbers_the_rest_service_enforces():
     mine = _defaults_of(read("denoise_mcp/limits.py"), "Limits")
     theirs = _defaults_of(read("denoise_service/config.py"), "Config")
-    shared = {"max_peaks", "max_batch", "max_label", "max_label_lookups", "max_request_lookups"}
+    # max_batch is deliberately not shared: the MCP surface is anonymous and capped at 50 (go-live
+    # step 6) while the REST service, which has its own rate limiter and page chunking, keeps 200.
+    shared = {"max_peaks", "max_label", "max_label_lookups", "max_request_lookups"}
     assert shared <= set(mine), "denoise_mcp declares none of %s" % sorted(shared)
     for key in sorted(shared & set(theirs)):
         assert mine[key] == theirs[key], "%s: MCP %s vs service %s" % (key, mine[key], theirs[key])
@@ -156,14 +158,12 @@ def test_the_deploy_docs_point_monitors_at_a_request_that_exists():
     assert '@app.get("/healthz")' in app, \
         "the REST health endpoint moved; the deploy README still names it"
     assert "/healthz" in readme, "the README must name the REST endpoint that exists"
-    assert "There is no health route on this process" in readme, (
-        "the MCP section has to say plainly that there is no health route: a monitor author assumes "
-        "/health, and a 404 from a healthy process reads as an outage")
+    assert "GET /healthz" in readme, "the MCP section has to name the readiness route"
     assert "`/health` answers 200" not in readme, (
         "this sentence was written from assumption rather than measurement; the live process 404s")
     vhost = read("ops/deploy/nginx-denoise-mcp.conf")
-    assert "bounded POST" in vhost, (
-        "the vhost header must point at the request that actually proves readiness")
+    assert "GET /healthz" in vhost and "location = /healthz" in vhost, (
+        "the vhost must proxy the readiness route its header names")
 
 
 def test_systemd_unit_runs_the_mcp_server_as_the_service_user():

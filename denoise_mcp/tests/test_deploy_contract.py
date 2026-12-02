@@ -6,7 +6,8 @@ trust. So the `mcp` block has to describe the bytes the endpoint actually puts o
 dict the library returns internally -- they are not the same object.
 
 The library's summary is `{kept: 2, removed: 2, peaks: [...]}`. What `tools/call clean_spectrum`
-returns as `structuredContent` is
+returns as `structuredContent.data` (inside the contract envelope `{data, provenance, page, partial,
+truncated}`) is
 
     {summary: {total, kept, removed, intensity_*, fingerprint, table_max_mz, ...},
      removed: [{mz, intensity, reasons, narrative, nearest_legal_mz, nearest_legal_mDa}, ...],
@@ -124,7 +125,7 @@ def _structured(server, tool, arguments):
     reply = server.rpc({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
                         "params": {"name": tool, "arguments": arguments}})
     assert "error" not in reply, reply
-    return reply["result"]["structuredContent"]
+    return reply["result"]["structuredContent"]["data"]      # the contract envelope's payload
 
 
 # ------------------------------------------------------------------ the tool list the deploy page promises

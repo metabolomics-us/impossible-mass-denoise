@@ -115,7 +115,8 @@ python3.12 -m venv .venv-mcp
         <li><code>answer_bytes</code> says how big this answer is as it goes out, against the <code>max_answer_bytes</code> budget &mdash; so a caller can see how much of its reading room one call took, and ask for less next time.</li>
         <li><code>fingerprint</code> identifies the chemistry tables that made the verdict and <code>table_max_mz</code> the mass they were built up to.</li>
       </ul>
-      <p>A <code>clean_batch</code> answer is the same idea at batch scale: a <code>summary</code> over every spectrum, then one <code>per_spectrum</code> summary each in the order sent. Removals are not repeated there &mdash; they arrive as progress lines while the batch runs &mdash; and the same <code>answer_bytes</code> and <code>answer_oversized</code> pair applies to the whole reply, because 200 summaries on their own already outrun the budget.</p>
+      <p>Every tool wraps what is described here in the WCMC result envelope: <code>structuredContent</code> is <code>{data, provenance, page, partial, truncated}</code>, and everything on this page lives under <code>data</code>. <code>truncated</code> is true when the answer was cut to fit. A failed call carries <code>{code, message, retryable}</code> as its text, with <code>code</code> one of <code>INVALID_INPUT</code>, <code>INTERNAL</code> and the other contract codes. <code>GET /healthz</code> reports readiness as <code>{status, version, checks}</code>.</p>
+      <p>A <code>clean_batch</code> answer is the same idea at batch scale: a <code>summary</code> over every spectrum, then one <code>per_spectrum</code> summary each in the order sent. Removals are not repeated there &mdash; they arrive as progress lines while the batch runs &mdash; and the same <code>answer_bytes</code> and <code>answer_oversized</code> pair applies to the whole reply, because 100 summaries on their own already outrun the budget.</p>
     </div>
 
     <div class="card prose">
@@ -125,7 +126,7 @@ python3.12 -m venv .venv-mcp
           <thead><tr><th scope="col">Tool</th><th scope="col">Use it for</th><th scope="col">Cost</th></tr></thead>
           <tbody>
             <tr><td class="mono">clean_spectrum</td><td>One spectrum, up to 5&nbsp;000 peaks. Returns summary + removals.</td><td>Fast; explanations add a little work per removed ion.</td></tr>
-            <tr><td class="mono">clean_batch</td><td>Up to 200 spectra in one call. Stops on the first spectrum that breaks its limits and says which one.</td><td>Linear in spectra; <code>stream: true</code> keeps you informed while it runs.</td></tr>
+            <tr><td class="mono">clean_batch</td><td>Up to 50 spectra in one call. Stops on the first spectrum that breaks its limits and says which one.</td><td>Linear in spectra; <code>stream: true</code> keeps you informed while it runs.</td></tr>
             <tr><td class="mono">explain_ion</td><td>One m/z: is it possible, why not, and how far to the nearest legal mass.</td><td>Cheap; <code>model_flags: true</code> (which validity model accepts it) is about 200&times; dearer.</td></tr>
             <tr><td class="mono">service_info</td><td>Tables loaded, fingerprint, ceiling, every limit that will reject a request.</td><td>Read this before a large request.</td></tr>
           </tbody>
@@ -172,7 +173,8 @@ python3.12 -m venv .venv-mcp
           <thead><tr><th scope="col">Limit</th><th scope="col">Value</th><th scope="col">Why</th></tr></thead>
           <tbody>
             <tr><td>Peaks per spectrum</td><td class="mono">5000</td><td>Above this, use the web page or REST, which stream to a file.</td></tr>
-            <tr><td>Spectra per batch call</td><td class="mono">200</td><td>Keeps one call inside a client&rsquo;s patience.</td></tr>
+            <tr><td>Spectra per batch call</td><td class="mono">50</td><td>Keeps one call inside a client&rsquo;s patience.</td></tr>
+            <tr><td>Label lookups per ion</td><td class="mono">200</td><td>Bounds the table lookups one isotope-label mix may cost per ion.</td></tr>
             <tr><td>Removed peaks listed</td><td class="mono">250</td><td>Beyond it the reply is cut to this many, and <code>removed_truncated</code> says so.</td></tr>
             <tr><td>Answer size</td><td class="mono">20000 bytes</td><td>What an agent harness reads whole before cutting the rest in silence. A bigger answer is fitted to it &mdash; the sentences on tail removals first, then the opted-in peak list, then whole entries &mdash; and says which of those it gave up.</td></tr>
             <tr><td>Formula lookups per request</td><td class="mono">200000</td><td>Bounded work per request, so one caller cannot hold the server.</td></tr>
