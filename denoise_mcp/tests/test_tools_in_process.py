@@ -445,7 +445,7 @@ async def test_a_batch_asking_for_every_peak_list_is_capped_per_spectrum():
 async def test_a_batch_too_big_for_one_answer_says_how_many_spectra_fit():
     """Summaries cannot be shortened without losing the point of the call, so this is a warning."""
     small = [[200.0 + i * 0.0137, 5.0] for i in range(20)]
-    async with in_process() as s:
+    async with in_process(limits=Limits(max_batch=100)) as s:     # the default cap (50) fits whole
         answer = as_json(await s.call_tool(
             "clean_batch", {"spectra": [{"peaks": small, "mode": "neg"}] * 100,
                             "explanations": False}))

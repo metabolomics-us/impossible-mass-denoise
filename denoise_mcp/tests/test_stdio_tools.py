@@ -41,7 +41,7 @@ async def session():
 def as_json(result):
     assert not result.is_error, result.content
     assert result.structured_content is not None, "no structured content came back: %r" % (result,)
-    return result.structured_content
+    return result.structured_content["data"]
 
 
 def error_text(result):
@@ -60,9 +60,9 @@ async def test_tools_are_listed_with_their_own_output_shape():
         assert tool.input_schema["type"] == "object", name
         assert tool.description.strip(), name
         props = set(tool.output_schema.get("properties", {}))
-        assert props, "%s publishes no output schema" % name
-        assert "result" not in props, "%s wraps its answer in a 'result' envelope" % name
-    assert {"removed", "summary"} <= set(tools["clean_spectrum"].output_schema["properties"])
+        assert props == {"data", "provenance", "page", "partial", "truncated"}, (name, props)
+    assert {"removed", "summary"} <= set(
+        tools["clean_spectrum"].output_schema["$defs"]["CleanResult"]["properties"])
 
 
 async def test_the_reason_codebook_is_a_readable_resource():

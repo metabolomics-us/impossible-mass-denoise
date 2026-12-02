@@ -201,7 +201,7 @@ async def test_a_tool_call_completes_over_http(server):
             res = await s.call_tool("clean_spectrum", {
                 "mode": "pos", "peaks": [[181.0707, 100.0], [100.5, 20.0]], "include_kept": True})
             assert not res.is_error
-            assert res.structured_content["summary"]["kept"] == 1
+            assert res.structured_content["data"]["summary"]["kept"] == 1
 
 
 async def test_streaming_reaches_the_client_as_it_happens(server):
@@ -322,31 +322,36 @@ def test_a_get_on_the_endpoint_opens_the_stream_and_does_not_end(stateless_serve
             pass                          # still open after the first byte or after a frame: correct
 
 
-# ---------------------------------------------------------------- there is no health endpoint
-def test_there_is_no_health_route_on_the_endpoint(stateless_server):
-    """`GET /health` is a 404 here, and it is worth asserting because the opposite is what a
-    monitor author assumes. The host header guards run before routing and this ASGI app registers
-    only the MCP path, so every non-endpoint path -- `/`, `/health`, `/healthz` -- is a uvicorn 404
-    even when the process is perfectly healthy and holding the right tables. Live proof, the same
-    request over TLS through nginx:
+# ---------------------------------------------------------------- /healthz (uniform WCMC shape)
+def get_raw(port, host, path):
+    """One GET with an exact Host header: (status line, body)."""
+    with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+        sock.sendall(("GET %s HTTP/1.1\r\nHost: %s\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+                      % (path, host)).encode())
+        raw = b""
+        while True:
+            chunk = sock.recv(4096)
+            if not chunk:
+                break
+            raw += chunk
+    head, _, body = raw.partition(b"\r\n\r\n")
+    return head.split(b"\r\n", 1)[0].decode(), body.decode()
 
-        $ curl -sS -o /dev/null -w '%{http_code}\\n' -H 'Accept: */*' \\
-              https://denoise.mcp.metabolomics.us/health
-        404
 
-    What a monitor should send instead is a bounded POST, which is also what `ops/deploy/smoke.json`
-    sends; `tools/list` answers in hundredths of a second, and `service_info` carries the table
-    fingerprint with the limits. A GET on the endpoint itself is the one request that must never be
-    a health check -- see test_a_get_on_the_endpoint_opens_the_stream_and_does_not_end.
-    """
-    for path in ("/health", "/healthz", "/healthcheck", "/status"):
-        with socket.create_connection(("127.0.0.1", stateless_server.port), timeout=5) as sock:
-            sock.sendall(b"GET %s HTTP/1.1\r\nHost: %s\r\nAccept: */*\r\nConnection: close\r\n\r\n"
-                         % (path.encode(), PUBLIC_HOST.encode()))
-            head = b""
-            while b"\r\n\r\n" not in head:
-                chunk = sock.recv(4096)
-                assert chunk, "no response at all for %s: %r" % (path, head)
-                head += chunk
-            status = head.split(b"\r\n", 1)[0].decode()
-            assert status.startswith("HTTP/1.1 404"), (path, status)
+def test_healthz_answers_the_uniform_readiness_shape(stateless_server):
+    """`GET /healthz` is `{status, version, checks: [{name, status, latency_ms}]}`, 200 when ok."""
+    status, body = get_raw(stateless_server.port, PUBLIC_HOST, "/healthz")
+    assert status.startswith("HTTP/1.1 200"), status
+    health = json.loads(body)
+    assert set(health) == {"status", "version", "checks"}
+    assert health["status"] == "ok" and health["version"]
+    assert {c["name"] for c in health["checks"]} >= {"chnops_table", "halogen_table", "verdict"}
+    for check in health["checks"]:
+        assert set(check) == {"name", "status", "latency_ms"}
+        assert check["status"] == "ok" and check["latency_ms"] >= 0
+
+
+def test_other_paths_stay_404(stateless_server):
+    for path in ("/", "/health", "/status"):
+        status, _ = get_raw(stateless_server.port, PUBLIC_HOST, path)
+        assert status.startswith("HTTP/1.1 404"), (path, status)

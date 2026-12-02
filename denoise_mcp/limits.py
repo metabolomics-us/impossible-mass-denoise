@@ -1,7 +1,7 @@
 """Limits and input checks for the MCP surface. Python 3.9 compatible, no web libraries.
 
-The numbers mirror `denoise_service/config.py` (a test in `tests/test_deployable.py` compares the
-two declarations), and mode/label/ceiling errors are raised by Ziyue's own validators in
+The numbers mirror `denoise_service/config.py` except `max_batch` (50 here for anonymous use; a test
+in `tests/test_deployable.py` compares the two declarations), and mode/label/ceiling errors are raised by Ziyue's own validators in
 `denoise.py`, wrapped here so the MCP layer has one exception type and cannot drift from the
 filter's real rules. Peak *shape* checks exist only in this layer, because the filter is a library
 that trusts its caller and an internet-facing endpoint cannot.
@@ -24,7 +24,9 @@ class Limits:
     """Same defaults as `denoise_service.config.Config`; both are overridable by deployment."""
 
     max_peaks: int = 5000
-    max_batch: int = 200
+    # Lowered from 200 for anonymous use (go-live step 6); matches Flash EIC's 50-mass batch. The
+    # REST service keeps its own ceiling. Operators raise it with --max-batch.
+    max_batch: int = 50
     max_label: int = 12
     max_label_lookups: int = 200
     max_request_lookups: int = 200000

@@ -159,7 +159,9 @@ def test_the_limits_on_the_page_are_the_ones_the_rest_service_enforces_too(clien
     text = page
     numbers = {re.match(r"\d+", c).group(0) for c in mono_cells(text) if re.match(r"\d+", c)}
     cfg = Config()
-    for name in ("max_peaks", "max_batch", "max_label"):
+    # max_batch differs on purpose: the MCP door is anonymous and capped at 50, the REST door keeps
+    # 200, and the page states the MCP number.
+    for name in ("max_peaks", "max_label"):
         assert str(getattr(cfg, name)) in numbers, name
 
 

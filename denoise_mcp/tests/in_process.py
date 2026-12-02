@@ -40,11 +40,11 @@ async def in_process(limits=None):
 
 
 def as_json(result):
-    """The structured result, or the parsed text if the server answered without one."""
+    """The envelope's `data`, from the structured result or the parsed text."""
     import json
-    if result.structured_content is not None:
-        return result.structured_content
-    return json.loads(result.content[0].text)
+    body = (result.structured_content if result.structured_content is not None
+            else json.loads(result.content[0].text))
+    return body["data"]            # the contract envelope's payload; test_contract.py checks the rest
 
 
 def error_text(result) -> str:
