@@ -29,8 +29,9 @@ from pydantic import BaseModel, Field
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 
-from . import clean, explain
-from .contract import ContractServer, Envelope, ErrorCode, run_checks, tool_error
+from . import __version__, clean, explain
+from .contract import (RESPONSE_CAP_BYTES, ContractServer, Envelope, ErrorCode, Missing, Partial,
+                       run_checks, tool_error)
 from .limits import LimitError, Limits
 
 PROTOCOL = "2025-11-25"
@@ -240,9 +241,22 @@ def security_for(allowed_hosts: Optional[List[str]] = None):
                                      allowed_hosts=list(allowed_hosts))
 
 
+def _host_allowed(host: Optional[str], allowed_hosts: Optional[List[str]]) -> bool:
+    """The SDK's Host rule (exact, or `name:*` for any port) for the routes it does not guard."""
+    if not allowed_hosts:
+        return True
+    return bool(host) and any(host == a or (a.endswith(":*") and host.startswith(a[:-1]))
+                              for a in allowed_hosts)
+
+
 def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-denoise",
-                 version: str = "1.0.0") -> MCPServer:
-    """The configured server. Host it with `serve(...)`, or run it over stdio."""
+                 version: str = __version__,
+                 allowed_hosts: Optional[List[str]] = None) -> MCPServer:
+    """The configured server. Host it with `serve(...)`, or run it over stdio.
+
+    `allowed_hosts` must be the same list `serve` gets: the SDK applies it to `/mcp` only, so
+    `/healthz` checks it itself.
+    """
     lim = limits or Limits()
     server = ContractServer(name=name, version=version, instructions=INSTRUCTIONS)
 
@@ -398,27 +412,48 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
                                      if intensity_in > 0 else 0.0,
                                      fingerprint=res_list[0].fingerprint,
                                      table_max_mz=res_list[0].table_max_mz)
-        # A batch is the one answer whose size the caller cannot shape per spectrum: 100 summaries
-        # alone is around 40 KB, which an agent harness cuts without saying so. Nothing here can be
-        # dropped without losing the point of the call, so measure it and say what would fit whole.
-        # Measured as the model that goes out, so the null fields are counted too.
-        measured = len(json.dumps(
-            BatchResult(summary=batch_summary, per_spectrum=per_spectrum,
-                        answer_bytes=0, answer_oversized=None).model_dump(mode="json"),
-            separators=(",", ":")))
-        note = None
-        if measured > lim.max_answer_bytes:
-            each = measured / max(1, len(per_spectrum))
-            note = ("this answer is %d bytes, past max_answer_bytes=%d, which is how much an agent "
-                    "harness reads before cutting the rest without saying so; spectra like these "
-                    "cost about %.0f bytes each, so about %d fit whole in one answer - call with "
-                    "fewer at a time to read all of it"
-                    % (measured, lim.max_answer_bytes, each,
-                       max(1, int(lim.max_answer_bytes // each))))
-        result = BatchResult(summary=batch_summary, per_spectrum=per_spectrum,
-                             answer_bytes=measured, answer_oversized=note)
-        return Envelope[BatchResult](data=result, truncated=bool(
-            note or any(r.kept_truncated for r in per_spectrum)))
+        # A batch is the one answer whose size the caller cannot shape per spectrum: 50 summaries
+        # with their peak lists run to hundreds of KB, which an agent harness cuts without saying
+        # so. So fit it for real: keep the leading spectra that fit under the contract's cap, and
+        # report the rest as partial.missing so `truncated` is true only when something was dropped.
+        def build(n: int, strip_kept: bool = False) -> Tuple[BatchResult, int]:
+            shown = per_spectrum[:n]
+            if strip_kept:
+                shown = [r.model_copy(update={"kept_peaks": None, "kept_truncated": (
+                    "kept peaks left out to fit max_answer_bytes; ask for fewer spectra")})
+                    for r in shown]
+            note = None if n == len(per_spectrum) else (
+                "answer fitted to max_answer_bytes=%d: %d of %d spectra returned; the rest are "
+                "listed in partial.missing and the summary counts still cover the whole batch"
+                % (lim.max_answer_bytes, n, len(per_spectrum)))
+            measured = len(json.dumps(
+                BatchResult(summary=batch_summary, per_spectrum=shown, answer_bytes=0,
+                            answer_oversized=note).model_dump(mode="json"), separators=(",", ":")))
+            return BatchResult(summary=batch_summary, per_spectrum=shown, answer_bytes=measured,
+                               answer_oversized=note), measured
+
+        def envelope(n: int, strip_kept: bool = False) -> Tuple[Envelope[BatchResult], int, int]:
+            result, measured = build(n, strip_kept)
+            missing = [] if n == len(per_spectrum) else [Missing(
+                ref="spectra[%d:%d]" % (n, len(per_spectrum)),
+                reason="omitted to fit max_answer_bytes=%d" % lim.max_answer_bytes)]
+            env = Envelope[BatchResult](
+                data=result, partial=Partial(missing=missing),
+                truncated=bool(missing or any(r.kept_truncated for r in result.per_spectrum)))
+            wire = len(json.dumps(env.model_dump(mode="json"), separators=(",", ":")))
+            return env, measured, wire
+
+        def fits(measured: int, wire: int) -> bool:
+            return measured <= lim.max_answer_bytes and wire <= RESPONSE_CAP_BYTES
+
+        count = len(per_spectrum)
+        env, measured, wire = envelope(count)
+        while not fits(measured, wire) and count > 1:
+            count -= 1
+            env, measured, wire = envelope(count)
+        if not fits(measured, wire):                   # one spectrum alone is too big: drop its peaks
+            env, measured, wire = envelope(1, strip_kept=True)
+        return env
 
     @server.tool(
         name="explain_ion",
@@ -485,6 +520,8 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
     @server.custom_route("/healthz", methods=["GET"])
     async def healthz(request: Request) -> Response:
         """Readiness in the uniform WCMC shape; 503 only when the chemistry cannot answer."""
+        if not _host_allowed(request.headers.get("host"), allowed_hosts):
+            return Response("Invalid Host header", status_code=421)       # as /mcp does
         health = await _in_thread(lambda: run_checks(version, [
             ("chnops_table", lambda: _require_loaded(denoise.table_status())),
             ("halogen_table", lambda: _require_loaded(denoise.halogen_table_status())),

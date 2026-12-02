@@ -351,6 +351,19 @@ def test_healthz_answers_the_uniform_readiness_shape(stateless_server):
         assert check["status"] == "ok" and check["latency_ms"] >= 0
 
 
+def test_healthz_reports_the_package_version(stateless_server):
+    import denoise_mcp
+    _, body = get_raw(stateless_server.port, PUBLIC_HOST, "/healthz")
+    assert json.loads(body)["version"] == denoise_mcp.__version__
+
+
+def test_healthz_refuses_a_host_outside_the_allowlist(stateless_server):
+    """Same Host validation as /mcp: 421, and nothing about the service in the body."""
+    status, body = get_raw(stateless_server.port, "evil.example.com", "/healthz")
+    assert status.startswith("HTTP/1.1 421"), status
+    assert "version" not in body and "checks" not in body
+
+
 def test_other_paths_stay_404(stateless_server):
     for path in ("/", "/health", "/status"):
         status, _ = get_raw(stateless_server.port, PUBLIC_HOST, path)

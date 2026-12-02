@@ -223,7 +223,7 @@ async def test_bad_chemistry_input_is_refused_not_guessed():
     async with in_process() as s:
         nan = error_text(await s.call_tool("clean_spectrum",
                                            {"peaks": [[100.0, float("nan")]], "mode": "pos"}))
-    assert "intensity" in nan or "not finite" in nan or "number" in nan
+    assert "peaks" in nan or "intensity" in nan or "not finite" in nan or "number" in nan
 
 
 async def test_a_peak_list_beyond_the_result_cap_is_reported_not_silently_cut():
@@ -442,17 +442,17 @@ async def test_a_batch_asking_for_every_peak_list_is_capped_per_spectrum():
         assert one["kept"] > len(one["kept_peaks"]), "the summary must still count the whole spectrum"
 
 
-async def test_a_batch_too_big_for_one_answer_says_how_many_spectra_fit():
-    """Summaries cannot be shortened without losing the point of the call, so this is a warning."""
+async def test_a_batch_too_big_for_one_answer_is_trimmed_and_says_how_many_fit():
+    """The leading spectra that fit are returned; the summary still counts the whole batch."""
     small = [[200.0 + i * 0.0137, 5.0] for i in range(20)]
     async with in_process(limits=Limits(max_batch=100)) as s:     # the default cap (50) fits whole
         answer = as_json(await s.call_tool(
             "clean_batch", {"spectra": [{"peaks": small, "mode": "neg"}] * 100,
                             "explanations": False}))
-    assert answer["answer_bytes"] > Limits().max_answer_bytes, answer["answer_bytes"]
-    assert answer["answer_oversized"], "a batch past the read size has to say so"
+    assert answer["answer_bytes"] <= Limits().max_answer_bytes, answer["answer_bytes"]
+    assert answer["answer_oversized"], "a trimmed batch has to say so"
     assert str(Limits().max_answer_bytes) in answer["answer_oversized"]
-    assert answer["summary"]["spectra"] == len(answer["per_spectrum"]) == 100
+    assert answer["summary"]["spectra"] == 100 and 0 < len(answer["per_spectrum"]) < 100
 
 
 async def test_a_batch_that_fits_says_nothing_about_being_too_big():

@@ -143,7 +143,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     if args.cache_clear_seconds > 0:
         _clear_cache_periodically(args.cache_clear_seconds)
 
-    server = build_server(limits=limits)
+    server = build_server(limits=limits, allowed_hosts=args.allowed_host)
     if args.stdio:
         LOG.info("serving over stdio")
         server.run("stdio")

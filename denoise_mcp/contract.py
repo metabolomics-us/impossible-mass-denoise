@@ -55,6 +55,9 @@ class Envelope(BaseModel, Generic[T]):
     truncated: bool = False
 
 
+# The contract's hard ceiling on one response, envelope included.
+RESPONSE_CAP_BYTES = 20 * 1024
+
 # Bytes the wrapper adds around `data`. `max_answer_bytes` (20000) budgets `data`; the contract's
 # 20 KB response cap (20480) still holds because the wrapper is far smaller than the 480 B of slack.
 ENVELOPE_OVERHEAD = len(json.dumps(
@@ -95,11 +98,21 @@ def _error_text(text: str) -> str:
                 return json.dumps(body, separators=(",", ":"))
         except ValueError:
             pass
-    # Not raised by our code: the SDK rejected the arguments against the input schema (the
-    # caller's mistake) or a tool crashed (ours).
-    code = ErrorCode.INVALID_INPUT if "validation error" in text else ErrorCode.INTERNAL
-    return json.dumps({"code": code.value, "message": text,
-                       "retryable": code is ErrorCode.INTERNAL}, separators=(",", ":"))
+    # Not raised by our code: an unknown tool or the SDK rejecting the arguments against the input
+    # schema (the caller's mistake, never worth repeating), or a tool crashed (ours; also
+    # deterministic, so not retryable either). Raw SDK text can carry rejected values and internals,
+    # so none of it is passed on.
+    if "Unknown tool" in text:
+        code, message = ErrorCode.NOT_FOUND, "unknown tool; list the available tools with tools/list"
+    elif "validation error" in text:
+        fields = sorted({ln.strip() for ln in text.splitlines()[1:]
+                         if ln and not ln[0].isspace()})
+        code, message = ErrorCode.INVALID_INPUT, (
+            "invalid arguments: " + ", ".join(fields) if fields else "invalid arguments")
+    else:
+        code, message = ErrorCode.INTERNAL, "the tool failed unexpectedly; the request was not answered"
+    return json.dumps({"code": code.value, "message": message, "retryable": False},
+                      separators=(",", ":"))
 
 
 class ContractServer(MCPServer):
