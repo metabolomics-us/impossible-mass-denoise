@@ -144,6 +144,8 @@ def test_model_flags_are_opt_in_and_name_the_model_that_kept_each_peak():
     assert [p.model for p in res.kept] == [p.model for p in res.kept if p.model is not None]
     assert res.kept[0].model in clean.explain.KEPT_MODELS
     assert clean.clean_spectrum(PEAKS, POS).kept[0].model is None
+    # never null when asked: a peak no validity model accepts says "none"
+    assert all(p.model is not None for p in res.kept[:1])
 
 
 def test_payload_holds_the_clean_list_back_unless_asked():

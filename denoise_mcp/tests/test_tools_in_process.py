@@ -353,6 +353,19 @@ async def test_explain_ion_names_the_model_only_when_asked():
     assert flagged["model"] in ("both-models", "strict-only", "lenient-only")
 
 
+async def test_explain_ion_says_none_when_no_model_accepts_the_ion_and_never_null_when_asked():
+    async with in_process() as s:
+        out = as_json(await s.call_tool("explain_ion", {"mz": 163.5, "mode": "pos",
+                                                        "model_flags": True}))
+        ok = as_json(await s.call_tool("explain_ion", {"mz": 180.0634, "mode": "pos"}))
+        tools = {t.name: t for t in (await s.list_tools()).tools}
+    assert out["possible"] is False and out["model"] == "none"
+    assert ok["possible"] is True
+    assert ok["narrative"].startswith("m/z 180.0634 (positive polarity) is possible: a legal mass lies ")
+    schema = json.dumps(tools["explain_ion"].output_schema)
+    assert "none when no validity model accepts the ion" in schema
+
+
 async def test_explain_ion_nearest_only_still_gives_the_distance():
     async with in_process() as s:
         out = as_json(await s.call_tool("explain_ion", {"mz": 100.5, "mode": "pos",

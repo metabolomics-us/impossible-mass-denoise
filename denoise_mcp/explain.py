@@ -93,7 +93,8 @@ STRONG_CODES: Tuple[str, ...] = tuple(
     if c not in ("nearest-legal-above", "nearest-legal-below", "no-legal-ion-nearby"))
 
 # Which validity model accepted a possible ion. The published default is the union of both.
-KEPT_MODELS = ("both-models", "lenient-only", "strict-only")
+# "none" is explicit: neither model accepts the ion (a removed peak). null means not asked for.
+KEPT_MODELS = ("both-models", "lenient-only", "strict-only", "none")
 
 # Work estimate per explanation step, microseconds, measured cold (see module docstring). Used to
 # refuse a request whose explanations would take minutes before any of it is computed.
@@ -241,8 +242,8 @@ def removal_reasons(mz: float, mode: str, *, halogens: bool = False,
     return codes
 
 
-def model_flag(mz: float, mode: str, halogens: bool = False) -> Optional[str]:
-    """Which validity model accepted this ion, or None when neither does.
+def model_flag(mz: float, mode: str, halogens: bool = False) -> str:
+    """Which validity model accepted this ion, or "none" when neither does.
 
     "lenient-only" and "strict-only" are the bands where the two published models disagree - the
     peaks a reviewer should look at first, because one model calls them impossible. The precomputed
@@ -260,15 +261,20 @@ def model_flag(mz: float, mode: str, halogens: bool = False) -> Optional[str]:
         return "lenient-only"
     if strict:
         return "strict-only"
-    return None
+    return "none"
 
 
-def narrate(mz: float, mode: str, codes: Sequence[str], halogens: bool = False) -> str:
+def narrate(mz: float, mode: str, codes: Sequence[str], halogens: bool = False,
+            explanations: bool = True) -> str:
     """Sentences for these codes, assembled from the codebook."""
-    if not codes:
-        return ("no reason recorded: this ion is possible under the selected model, or "
-                "explanations were turned off")
+    if not codes and not explanations:
+        return "no reason recorded: explanations were turned off"
     parts = ["m/z %.4f (%s polarity)" % (float(mz), "negative" if mode == "neg" else "positive")]
+    if not codes:
+        near, mda = distance_to_nearest(mz, mode, halogens)
+        if near is None:
+            return parts[0] + " is possible."
+        return "%s is possible: a legal mass lies %.2f mDa away." % (parts[0], abs(mda))
     for code in codes:
         if code in ("nearest-legal-above", "nearest-legal-below"):
             near, mda = distance_to_nearest(mz, mode, halogens)
