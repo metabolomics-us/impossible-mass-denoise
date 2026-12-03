@@ -125,7 +125,7 @@ def test_the_model_that_kept_a_peak_is_reported_when_asked():
     assert flag in explain.KEPT_MODELS
     # a removed ion is refused by both models, which is what "impossible" means here
     assert explain.model_flag(DOUBLY, POS) == "none"
-    assert "none" in explain.KEPT_MODELS
+    assert "none" in explain.ION_MODELS and "none" not in explain.KEPT_MODELS
 
 
 def test_the_two_published_models_disagree_on_some_peaks():
@@ -153,12 +153,6 @@ def test_narration_of_a_possible_ion_says_so_and_gives_the_distance():
     assert line.startswith("m/z 180.0634 (positive polarity) is possible: a legal mass lies ")
     assert line.endswith(" mDa away.")
     assert "no reason recorded" not in line
-
-
-def test_narration_with_explanations_off_is_a_distinct_message():
-    off = explain.narrate(180.0634, POS, [], explanations=False)
-    assert "explanations were turned off" in off
-    assert "is possible" not in off
 
 
 def test_every_reason_code_the_filter_can_emit_has_a_documented_meaning():

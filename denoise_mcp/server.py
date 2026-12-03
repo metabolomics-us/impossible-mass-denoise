@@ -98,7 +98,8 @@ class KeptPeak(BaseModel):
     formula: Optional[str] = Field(description="Only with formulas=true; null when the per-request "
                                                "formula budget was reached.")
     model: Optional[str] = Field(description="Only with model_flags=true: both-models, lenient-only "
-                                             "or strict-only (none if no model accepts it). lenient-only and strict-only are where "
+                                             "or strict-only; null when not requested or beyond "
+                                             "max_model_ions. lenient-only and strict-only are where "
                                              "the two published models disagree - look at those "
                                              "first.")
 
@@ -462,7 +463,8 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
         description=(
             "Say whether one m/z is possible and, if not, why: halogen alphabet, double charge, isotope "
             "label, gap in legal mass, or beyond the tables. Cheaper than clean_spectrum for one "
-            "ion. model_flags=true names the validity model that accepts it, or \"none\" if no model does."),
+            "ion. model_flags=true names the validity model that accepts it, "
+            "or \"none\" if no model does."),
         annotations=READ_ONLY,
         structured_output=True,
     )

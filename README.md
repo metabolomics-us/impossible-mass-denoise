@@ -430,7 +430,7 @@ with this package.
 
 Two opt-in extras cost real work and are capped per request (`max_formula_ions`, `max_model_ions`):
 `formulas=true` returns a formula witness for kept peaks (~500x a verdict), and `model_flags=true`
-names which validity model kept a peak (~200x a verdict) — `lenient-only` and `strict-only` are where
+names which validity model kept a peak (~200x a verdict; null beyond the cap; `explain_ion` returns `none` when no model accepts the ion) — `lenient-only` and `strict-only` are where
 the two published models disagree, which is where a questionable peak usually sits. A request whose
 explanations would run longer than `max_explanation_work_us` is refused with the cheaper options named
 in the error rather than hanging.

@@ -93,8 +93,9 @@ STRONG_CODES: Tuple[str, ...] = tuple(
     if c not in ("nearest-legal-above", "nearest-legal-below", "no-legal-ion-nearby"))
 
 # Which validity model accepted a possible ion. The published default is the union of both.
-# "none" is explicit: neither model accepts the ion (a removed peak). null means not asked for.
-KEPT_MODELS = ("both-models", "lenient-only", "strict-only", "none")
+KEPT_MODELS = ("both-models", "lenient-only", "strict-only")
+# explain_ion can also be asked about an impossible ion, which neither model accepts: "none".
+ION_MODELS = KEPT_MODELS + ("none",)
 
 # Work estimate per explanation step, microseconds, measured cold (see module docstring). Used to
 # refuse a request whose explanations would take minutes before any of it is computed.
@@ -264,11 +265,8 @@ def model_flag(mz: float, mode: str, halogens: bool = False) -> str:
     return "none"
 
 
-def narrate(mz: float, mode: str, codes: Sequence[str], halogens: bool = False,
-            explanations: bool = True) -> str:
+def narrate(mz: float, mode: str, codes: Sequence[str], halogens: bool = False) -> str:
     """Sentences for these codes, assembled from the codebook."""
-    if not codes and not explanations:
-        return "no reason recorded: explanations were turned off"
     parts = ["m/z %.4f (%s polarity)" % (float(mz), "negative" if mode == "neg" else "positive")]
     if not codes:
         near, mda = distance_to_nearest(mz, mode, halogens)
