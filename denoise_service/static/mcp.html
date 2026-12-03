@@ -127,12 +127,12 @@ python3.12 -m venv .venv-mcp
           <tbody>
             <tr><td class="mono">clean_spectrum</td><td>One spectrum, up to 5&nbsp;000 peaks. Returns summary + removals.</td><td>Fast; explanations add a little work per removed ion.</td></tr>
             <tr><td class="mono">clean_batch</td><td>Up to 50 spectra in one call. Stops on the first spectrum that breaks its limits and says which one.</td><td>Linear in spectra; <code>stream: true</code> keeps you informed while it runs.</td></tr>
-            <tr><td class="mono">explain_ion</td><td>One m/z: is it possible, why not, and how far to the nearest legal mass.</td><td>Cheap; <code>model_flags: true</code> (which validity model accepts it) is about 200&times; dearer.</td></tr>
+            <tr><td class="mono">explain_ion</td><td>One m/z: is it possible, why not, and how far to the nearest legal mass.</td><td>Cheap; <code>model_flags: true</code> (which validity model accepts it, or <code>none</code> if no model does) is about 200&times; dearer.</td></tr>
             <tr><td class="mono">service_info</td><td>Tables loaded, fingerprint, ceiling, every limit that will reject a request.</td><td>Read this before a large request.</td></tr>
           </tbody>
         </table>
       </div>
-      <p>Beyond the peaks, four options change the answer rather than the work: <code>halogens</code> (widen the alphabet to F/Cl/Br/I, which rejects fewer noise peaks), <code>precursor_mz</code> (keep the precursor whatever the filter makes of it), <code>deuterium</code> / <code>carbon13</code> / <code>nitrogen15</code> (declare a labelled standard&rsquo;s label count so its ions are kept), and <code>explanations: false</code> (verdicts without the why). Two more cost real work and are capped per call: <code>formulas</code> (a formula witness for kept peaks, about 500&times; a verdict) and <code>model_flags</code> (which validity model kept each peak, about 200&times;). <code>nearest_only</code> trades the reason list for just the distance.</p>
+      <p>Beyond the peaks, four options change the answer rather than the work: <code>halogens</code> (widen the alphabet to F/Cl/Br/I, which rejects fewer noise peaks), <code>precursor_mz</code> (keep the precursor whatever the filter makes of it), <code>deuterium</code> / <code>carbon13</code> / <code>nitrogen15</code> (declare a labelled standard&rsquo;s label count so its ions are kept), and <code>explanations: false</code> (verdicts without the why). Two more cost real work and are capped per call: <code>formulas</code> (a formula witness for kept peaks, about 500&times; a verdict) and <code>model_flags</code> (which validity model kept each peak, about 200&times;; null beyond the cap). <code>nearest_only</code> trades the reason list for just the distance.</p>
     </div>
 
     <div class="card prose">

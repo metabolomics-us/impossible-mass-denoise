@@ -98,7 +98,8 @@ class KeptPeak(BaseModel):
     formula: Optional[str] = Field(description="Only with formulas=true; null when the per-request "
                                                "formula budget was reached.")
     model: Optional[str] = Field(description="Only with model_flags=true: both-models, lenient-only "
-                                             "or strict-only. lenient-only and strict-only are where "
+                                             "or strict-only; null when not requested or beyond "
+                                             "max_model_ions. lenient-only and strict-only are where "
                                              "the two published models disagree - look at those "
                                              "first.")
 
@@ -170,7 +171,8 @@ class IonExplanation(BaseModel):
     nearest_legal_mz: Optional[float]
     nearest_legal_mDa: Optional[float]
     model: Optional[str] = Field(description="Only with model_flags=true: both-models, lenient-only "
-                                             "or strict-only; null for a peak no model accepts.",
+                                             "or strict-only; none when no validity model accepts the "
+                                             "ion; null only when model_flags was not asked for.",
                                 default=None)
     table_max_mz: float
     fingerprint: str
@@ -461,7 +463,8 @@ def build_server(limits: Optional[Limits] = None, name: str = "impossible-mass-d
         description=(
             "Say whether one m/z is possible and, if not, why: halogen alphabet, double charge, isotope "
             "label, gap in legal mass, or beyond the tables. Cheaper than clean_spectrum for one "
-            "ion. model_flags=true names the validity model that accepts it."),
+            "ion. model_flags=true names the validity model that accepts it, "
+            "or \"none\" if no model does."),
         annotations=READ_ONLY,
         structured_output=True,
     )

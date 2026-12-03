@@ -138,12 +138,21 @@ def test_a_formula_budget_larger_than_the_spectrum_reports_what_it_actually_cove
     s = clean.summary(res)
     assert s["formulas_computed"] == 1 and s["formulas_skipped"] == 0
 
+TWO_KEPT = [(59.01379, 854985.0), (180.0634, 1000.0)]
+
 
 def test_model_flags_are_opt_in_and_name_the_model_that_kept_each_peak():
-    res = clean.clean_spectrum(PEAKS, POS, model_flags=True, max_models=1)
-    assert [p.model for p in res.kept] == [p.model for p in res.kept if p.model is not None]
-    assert res.kept[0].model in clean.explain.KEPT_MODELS
+    res = clean.clean_spectrum(TWO_KEPT, POS, model_flags=True, max_models=10)
+    assert len(res.kept) == 2
+    assert all(p.model in clean.explain.KEPT_MODELS for p in res.kept)
     assert clean.clean_spectrum(PEAKS, POS).kept[0].model is None
+
+
+def test_model_flags_beyond_max_models_stay_null():
+    res = clean.clean_spectrum(TWO_KEPT, POS, model_flags=True, max_models=1)
+    assert len(res.kept) == 2
+    assert res.kept[0].model in clean.explain.KEPT_MODELS
+    assert all(p.model is None for p in res.kept[1:])
 
 
 def test_payload_holds_the_clean_list_back_unless_asked():
