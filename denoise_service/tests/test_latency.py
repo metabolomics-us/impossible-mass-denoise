@@ -11,9 +11,11 @@ from denoise_service.config import Config
 
 # The plan asked for 5 ms, but measured in-process medians are 5.2-6.2 ms (p95 7-11 ms), of which
 # about 2.5 ms is TestClient/httpx overhead alone (GET /healthz) and the rest includes the hop
-# to the single worker thread. The bound keeps ~2.5x headroom over the measurement. Raise it
-# here only if a slow CI host needs it.
-MEDIAN_BOUND_MS = 15.0
+# to the single worker thread. Raise it here only if a slow CI host needs it: hive's CI nodes
+# measure 3.8-4.5 ms, whiteale's hive-failover CI nodes 15.8 ms (pipeline 178), so the bound
+# keeps ~3x headroom over the slowest CI host. Losing the table costs tens of ms per peak,
+# seconds per request, which this still catches.
+MEDIAN_BOUND_MS = 50.0
 REQUESTS = 200
 
 
