@@ -204,6 +204,10 @@ check("table agrees with the solver at 2, 5 and 20 mDa",
 
 # throughput. Measure COLD - masses never asked about before - because repeating one spectrum
 # five times mostly measures the memo cache and flatters the result by about 8x.
+# The ceiling guards against losing the table, not against small slowdowns: a table lookup costs
+# 6-60 us per peak depending on the machine (hive's CI nodes ~20, whiteale's failover CI nodes
+# ~60), while the solver it would fall back to costs tens of milliseconds per peak.
+COLD_CEILING_US = 200
 import random
 random.seed(7)
 uniq = [(round(random.uniform(50, 1000), 4), 1.0) for _ in range(20000)]
@@ -214,12 +218,12 @@ cold = (time.perf_counter() - t0) / len(uniq) * 1e6
 t0 = time.perf_counter()
 denoise_spectrum(uniq, "neg")                 # same masses: all cache hits
 warm = (time.perf_counter() - t0) / len(uniq) * 1e6
-check("cold lookup under 30 us per peak", cold < 30, f"{cold:.1f} us/peak")
+check(f"cold lookup under {COLD_CEILING_US} us per peak", cold < COLD_CEILING_US, f"{cold:.1f} us/peak")
 clear_cache()
 t0 = time.perf_counter()
 denoise_spectrum(uniq, "neg", halogens=True)
 cold_h = (time.perf_counter() - t0) / len(uniq) * 1e6
-check("halogen cold lookup under 30 us per peak", cold_h < 30, f"{cold_h:.1f} us/peak")
+check(f"halogen cold lookup under {COLD_CEILING_US} us per peak", cold_h < COLD_CEILING_US, f"{cold_h:.1f} us/peak")
 check("warm lookup faster than cold", warm < cold, f"{warm:.1f} us/peak warm")
 
 # --- failure classes from the LC-BinBase audit -------------------------------------------------
